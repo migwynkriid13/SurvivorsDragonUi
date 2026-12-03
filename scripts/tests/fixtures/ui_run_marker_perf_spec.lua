@@ -228,3 +228,21 @@ assert(env.SurvivorsDragonUiDisplay.guardianIconStyle == "original")
 display.Reset()
 assert(display.Get("bossIconStyle") == "default" and display.Get("guardianIconStyle") == "default")
 print("PASS active skulls pulse one fixed contour without reflow and retire it with their marker state")
+
+local milestone = env.markers[1]
+env.markerStates[1], env.markerStates[4] = "raidPrelude", nil
+env.render.markerStatesDirty = true
+update(false)
+assert(milestone:IsShown() and markerSizes[milestone.skull] == 18 * 0.95 and not milestone.glow)
+update(true)
+assert(milestone:IsShown() and markerSizes[milestone.skull] == 18 and milestone.glow:IsShown())
+assert(not milestone.check:IsShown(), "prelude end was styled as a boss defeat")
+env.performanceMode, env.render.markerStatesDirty = true, true
+update(true)
+assert(milestone:IsShown() and not milestone.glow:IsShown(), "static mode lost the raid milestone")
+update(false)
+assert(milestone:IsShown() and markerSizes[milestone.skull] == 18 * 0.95)
+env.markerStates[1], env.render.markerStatesDirty = nil, true
+update(false)
+assert(not milestone:IsShown(), "raid milestone remained after retirement")
+print("PASS raid milestone stays at the limit and shares the normal and static skull styles")
