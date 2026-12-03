@@ -157,6 +157,29 @@ assert(env.bossClock.source:GetText() == "BOSS: 0:30", "native countdown boundar
 assert(context.formats > 0)
 print("PASS native boss countdown changes at its own whole-second boundary")
 
+env.DFRL.locale.code = "en"
+context.settings.runTextRegular = true
+context.settings.runMaximumRegular = true
+context.settings.bossCountdownRegular = false
+context.settings.bossCountdownEndless = true
+env.AZS_RUN.endl, env.AZS_RUN.nb = 1, 91
+assert(api.Update(120.2, 300, true, false, true) == "Regular")
+assert(env.runClock.source:GetText() == "RUN 02:00 / 05:00" and env.bossClock.source:GetText() == "")
+context.settings.bossCountdownRegular = true
+api.Refresh()
+assert(env.bossClock.source:GetText() == "BOSS IN: 3:00", "enabling the regular countdown hid the raid value")
+context.settings.bossCountdownRegular = false
+api.Refresh()
+assert(env.bossClock.source:GetText() == "", "disabling the regular countdown left the raid value visible")
+context.settings.bossCountdownRegular = true
+api.Update(299.8, 300, true, false, true)
+assert(env.bossClock.source:GetText() == "BOSS IN: 0:01")
+api.Update(300, 300, true, false, true)
+assert(env.runClock.source:GetText() == "RUN 05:00" and env.bossClock.source:GetText() == "")
+api.Update(317.3, 300, true, false, true)
+assert(env.runClock.source:GetText() == "RUN 05:17" and env.bossClock.source:GetText() == "")
+print("PASS raid captions follow the regular countdown preference and keep elapsed time after the prelude")
+
 local customPath = "Interface\\AddOns\\SurvivorsDragonUi\\media\\fonts\\VAG Rounded.ttf"
 api.Style(env.runClock, { face = "custom", customFace = customPath, size = 16, outline = "OUTLINE" }, true)
 assert(

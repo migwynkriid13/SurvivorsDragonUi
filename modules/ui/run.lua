@@ -2242,21 +2242,25 @@ DFRL:NewMod("RunTimers", 5, function()
         RefreshTimerCaptions()
     end
 
-    local function UpdateClockCaptions(seconds, maximum, acceptRun, refreshLabels)
+    local function UpdateClockCaptions(seconds, maximum, acceptRun, refreshLabels, raid)
         -- The caller has already checked the native phase. Only received run
         -- flags select Endless; passing the zone limit or a boss death cannot.
         local state = AZS_RUN
         local received = acceptRun and type(state) == "table" and IsNumber(AZS_RUN_UPDATED)
         local mode
-        if received and state.endl == 1 then
+        if raid then
+            mode = "Regular"
+        elseif received and state.endl == 1 then
             mode = "Endless"
         elseif received and state.endl == 0 then
             mode = "Regular"
         end
         local elapsed = math.floor(seconds)
-        local limit = mode ~= "Endless" and math.floor(maximum) or nil
+        local limit = mode ~= "Endless" and (not raid or seconds < maximum) and math.floor(maximum) or nil
         local remaining
-        if mode and IsNumber(state.nb) then
+        if raid then
+            if seconds < maximum then remaining = math.ceil(maximum - seconds) end
+        elseif mode and IsNumber(state.nb) then
             -- Both modes supply pause-aware nb. Do not derive a countdown from
             -- schedules, the zone limit, boss deaths or a private deadline.
             remaining = math.ceil(state.nb)
@@ -5014,7 +5018,8 @@ DFRL:NewMod("RunTimers", 5, function()
         timerText:SetActive(false)
         if not keepSamples then
             render.clockNextAt, render.clockSeconds, render.clockRunSequence = nil, nil, nil
-            render.clockScheduleAt, render.clockMaximum, render.clockSchedule, render.clockPhase = nil, nil, nil, nil
+            render.clockScheduleAt, render.clockMaximum, render.clockMarkers, render.clockPhase = nil, nil, nil, nil
+            render.clockRaid = nil
             render.clockFin, render.clockBossCount, render.clockSpawned, render.clockKilled = nil, nil, nil, nil
             render.clockHidden = nil
         end
@@ -5295,14 +5300,18 @@ DFRL:NewMod("RunTimers", 5, function()
     end
 
     local function UpdateMarkerStates(atLimit)
-        -- Schedule transitions reconcile the pooled markers once. Only active
-        -- skulls need frame animation; due/defeated/retired slots stay idle.
+        -- Reconcile pooled markers on schedule changes or when the pill reaches its limit.
         if render.markerStatesDirty or render.markerAtLimit ~= atLimit then
             local count, pending = 0, false
             local art = DFRL.display.BossIcon()
             render.bossIcon = art
             for index, marker in ipairs(markers) do
-                local state = not atLimit and markerStates[index] or nil
+                local state = markerStates[index]
+                if state == "raidPrelude" then
+                    state = atLimit and "raidPreludeComplete" or "due"
+                elseif atLimit then
+                    state = nil
+                end
                 if state then
                     BindBossMarkerArt(marker, art)
                     if marker.state ~= state then
@@ -5310,7 +5319,8 @@ DFRL:NewMod("RunTimers", 5, function()
                         T.StyleDefeatedMarker(marker.skull, marker.check, size, state == "dead")
                         marker.state = state
                     end
-                    local glowShown = ShowMarkerGlow(marker, state == "up" and not performanceMode)
+                    local highlight = state == "up" or state == "raidPreludeComplete"
+                    local glowShown = ShowMarkerGlow(marker, highlight and not performanceMode)
                     if glowShown then
                         count = count + 1
                         render.activeMarkers[count] = marker
@@ -5332,9 +5342,7 @@ DFRL:NewMod("RunTimers", 5, function()
             render.markerStatesDirty, render.markerAtLimit = pending or nil, atLimit
         end
         if render.activeMarkerCount == 0 then return end
-        -- Only the official schedule establishes active and defeated bosses.
         -- Cosmetic time holds the glow's phase during a native pause.
-        -- The native run clock and schedule still own all gameplay timing/state.
         local pulse = 0.5 - 0.5 * math.cos(T.AnimationTime() * 2 * math.pi / ACTIVE_GLOW_PERIOD)
         local glowAlpha = ACTIVE_GLOW_MIN_ALPHA + (ACTIVE_GLOW_MAX_ALPHA - ACTIVE_GLOW_MIN_ALPHA) * pulse
         for _, marker in ipairs(render.activeMarkers) do
@@ -5932,9 +5940,7 @@ DFRL:NewMod("RunTimers", 5, function()
                 end
             end
             render.markerStatesDirty = true
-            if run:IsVisible() and render.runMaximum then
-                SetRunAppearance(render.runHeroic, render.runEndless == true)
-            end
+            if run:IsVisible() and render.runMaximum then SetRunAppearance(render.runHeroic, runEffects.endless) end
         end
         SyncReplacements()
         render.RefreshEncounterGroups()
@@ -6017,7 +6023,27 @@ DFRL:NewMod("RunTimers", 5, function()
         local now = render.clockNow
         local phaseChanged = render.clockPhase ~= phase
         local showing = render.clockHidden and run:IsVisible()
-        local zone = type(AZS_ZONE) == "table" and AZS_ZONE.zone or nil
+        local zonePacket = type(AZS_ZONE) == "table" and AZS_ZONE or nil
+        local zone = zonePacket and zonePacket.zone
+        local raid = zone == "onyxia" or nil
+        if
+            (raid or render.clockRaid)
+            and (
+                zoneRunPending
+                or (
+                    raid
+                    and (
+                        zonePacket == render.retiredRaidZone
+                        or not IsNumber(AZS_ZONE_UPDATED)
+                        or not IsNumber(AZS_RUN_UPDATED)
+                        or (phase ~= "playing" and phase ~= "paused" and phase ~= "choosing")
+                    )
+                )
+            )
+        then
+            if render.runShown then ReleaseClock() end
+            return
+        end
         local zoneChanged = previousZone ~= zone
         if zoneChanged then
             ClearRows()
@@ -6040,14 +6066,27 @@ DFRL:NewMod("RunTimers", 5, function()
         end
         render.clockRunSequence = runSequence
         local previousMaximum = render.clockMaximum
-        if phaseChanged or zoneChanged or showing or scheduleChanged or now >= (render.clockScheduleAt or 0) then
-            local maximum = RunLength()
+        if
+            phaseChanged
+            or zoneChanged
+            or raid ~= render.clockRaid
+            or showing
+            or scheduleChanged
+            or now >= (render.clockScheduleAt or 0)
+        then
+            -- The raid's native prelude length is separate from the zone's final-boss time.
+            local maximum = raid and 300 or RunLength()
             render.clockMaximum = maximum
-            render.clockSchedule = maximum and ScheduleMarkers(maximum, phase) or nil
+            if raid then
+                render.raidPreludeMarkers = render.raidPreludeMarkers or { { at = maximum, state = "raidPrelude" } }
+                render.clockMarkers = render.raidPreludeMarkers
+            else
+                render.clockMarkers = maximum and ScheduleMarkers(maximum, phase) or nil
+            end
             render.clockScheduleAt = now + 1
         end
-        render.clockPhase = phase
-        local maximum, scheduled = render.clockMaximum, render.clockSchedule
+        render.clockPhase, render.clockRaid = phase, raid
+        local maximum, entries = render.clockMaximum, render.clockMarkers
         local seconds = render.clockSeconds
         local publishedSecond = state and IsNumber(state.t) and (not seconds or state.t >= math.floor(seconds) + 1)
         local timeDue = phaseChanged
@@ -6090,7 +6129,7 @@ DFRL:NewMod("RunTimers", 5, function()
                 and not run:IsVisible()
             then
                 if timeDue or runPublished or starting or refreshRows then
-                    UpdateClockCaptions(seconds, maximum, not zoneRunPending, refreshRows or starting)
+                    UpdateClockCaptions(seconds, maximum, not zoneRunPending, refreshRows or starting, raid)
                 end
             end
             if run:IsVisible() then
@@ -6106,13 +6145,14 @@ DFRL:NewMod("RunTimers", 5, function()
                 if render.runMaximum ~= maximum then runBar:SetMinMaxValues(0, maximum) end
                 local atLimit = seconds >= maximum
                 if timeDue or runPublished or starting then
-                    local mode = UpdateClockCaptions(seconds, maximum, not zoneRunPending, refreshRows or starting)
+                    local mode =
+                        UpdateClockCaptions(seconds, maximum, not zoneRunPending, refreshRows or starting, raid)
                     render.runEndless = mode == "Endless"
                 elseif refreshRows then
                     -- Retry metrics and effective scale on the shared UI pass.
                     RefreshTimerCaptions()
                 end
-                local endless = render.runEndless
+                local endless = render.runEndless or (raid and atLimit) == true
                 -- Two-second native steps avoid per-frame fill/crop rewrites.
                 local value = (endless or atLimit) and maximum or math.floor(seconds / 2) * 2
                 local previousValue = render.runValue
@@ -6129,7 +6169,7 @@ DFRL:NewMod("RunTimers", 5, function()
                 local markerWidth = runBar.layoutWidth or BAR_WIDTH
                 local markerInputsChanged = starting
                     or render.clockHidden
-                    or render.markerEntries ~= scheduled
+                    or render.markerEntries ~= entries
                     or render.markerMaximum ~= maximum
                     or render.markerWidth ~= markerWidth
                 if refreshRows or markerInputsChanged then
@@ -6137,8 +6177,8 @@ DFRL:NewMod("RunTimers", 5, function()
                     run.heroicLevel:Update(render.runHeroic, maximum, markerWidth)
                 end
                 if markerInputsChanged then
-                    UpdateMarkers(maximum, scheduled or render.emptySchedule)
-                    render.markerEntries, render.markerMaximum, render.markerWidth = scheduled, maximum, markerWidth
+                    UpdateMarkers(maximum, entries or render.emptySchedule)
+                    render.markerEntries, render.markerMaximum, render.markerWidth = entries, maximum, markerWidth
                 end
                 SetRunAppearance(render.runHeroic, endless)
                 run.heroicLevel:AnimateRim()
@@ -6159,7 +6199,11 @@ DFRL:NewMod("RunTimers", 5, function()
                 render.clockHidden = true
             end
             run.affixes:Update(not zoneRunPending, refreshRows)
-            if not TakeOver("clock") then ReleaseClock(true) end
+            if raid then
+                Restore("clock")
+            elseif not TakeOver("clock") then
+                ReleaseClock(true)
+            end
         else
             ReleaseClock(true)
         end
@@ -6244,6 +6288,7 @@ DFRL:NewMod("RunTimers", 5, function()
                 _G.SurvivorsDragonUiBossSchedule = nil
             end
             inWorld = false
+            render.retiredRaidZone = AZS_ZONE
             render.hyperWorldBarrier = runSequence
             RetireEncounters(packetSequence)
             ReleaseHUD()

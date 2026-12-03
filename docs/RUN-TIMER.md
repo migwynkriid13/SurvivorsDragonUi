@@ -1,5 +1,21 @@
 # Run timer and boss countdown
 
+In Onyxia's Lair, a boss skull at the right end of the pill marks 5:00. The
+pill shows the run time during the whelp phase. **BOSS IN** appears when the
+Regular **Boss countdown** option is on. At 5:00,
+Onyxia wakes on Normal through Heroic IX or Emberstrife enters on Oblivion.
+The pill fills, the skull gains a red pulse, and the fill uses the Endless
+glitter effect while elapsed time keeps counting. Performance Mode keeps the
+full pill and skull static. The pill and detached captions layer beneath
+upgrade cards like the regular timer. Timing follows the native clock through
+pauses and choices.
+
+The installed client identifies the raid as `onyxia` in the zone feed. Its
+native raid HUD writes `preludeLen` as 300 seconds. The addon applies that
+range to `AZS_GetRunTime()` after the current zone and run arrive. The 5:00
+boundary only controls the display. The client owns boss arrivals, raid
+notices and revive information. The Lair uses the Regular timer options.
+
 In `/sdui` → **Encounters** → **Run timer**, **Text below the bar** flips both
 timer captions below the bar. Turn it off to keep them above. **Detach timer text**
 gives the run time and boss countdown their own **Run timer text (detached)**
@@ -137,6 +153,8 @@ selects a mode. Regular progress uses `AZS_GetRunTime` and the received native
 duration, stepping the fill every two native seconds and clamping it at the limit.
 Endless fills the bar completely while retaining the current tier's colors.
 Captions and boss countdowns retain their own native times and settings.
+Onyxia's Lair reuses the full-bar animation at the end of the whelp prelude.
+The Lair caption keeps showing raid elapsed time in its existing format.
 
 Regular mode keeps three right-moving stream lanes and the brighter end froth.
 Heroic I–V progressively recolor the streams and foam and build up the glow and

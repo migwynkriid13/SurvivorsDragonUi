@@ -65,8 +65,8 @@ local function Clock()
     env.UpdateRunFlow = function(value, maximum, advancing)
         table.insert(context.flows, { value = value, maximum = maximum, advancing = advancing })
     end
-    env.UpdateClockCaptions = function(seconds, maximum, accepted)
-        table.insert(context.captions, { seconds = seconds, maximum = maximum, accepted = accepted })
+    env.UpdateClockCaptions = function(seconds, maximum, accepted, _, raid)
+        table.insert(context.captions, { seconds = seconds, maximum = maximum, accepted = accepted, raid = raid })
         return accepted and context.mode or nil
     end
     env.RefreshTimerCaptions = function() end
@@ -135,6 +135,49 @@ do
     assert(context.reads.time == 1 and context.reads.length == 1, "detached text added native clock reads")
 end
 print("PASS detached timer captions start independently while reusing the hidden bar's shared native reader")
+
+do
+    local context, env = Clock()
+    context.maximum = nil
+    env.AZS_ZONE = { zone = "onyxia" }
+    env.AZS_RUN_UPDATED = 1
+    context:Sample(15.5)
+    assert(not env.run:IsShown(), "an unstamped zone activated the raid timer")
+
+    env.AZS_ZONE_UPDATED, env.zoneRunPending = 1, 1
+    context:Sample(15.5)
+    assert(not env.run:IsShown(), "the raid timer reused the outgoing run clock")
+    env.zoneRunPending = nil
+    context:Sample(15.5)
+    assert(env.run:IsShown() and env.runBar.maximum == 300 and env.runBar.value == 14)
+    assert(context.captions[1].raid and not context.reads.length and not context.reads.schedule)
+    assert(context.restored and not context.reads.ownership, "raid timer acquired the native clock setting")
+    local marker = context.markers[1]
+    assert(marker.maximum == 300 and #marker.entries == 1 and marker.entries[1].at == 300)
+    assert(marker.entries[1].state == "raidPrelude", "raid milestone was classified as a scheduled boss")
+
+    context:Sample(15.5, "paused", true, 30)
+    assert(env.runBar.value == 14)
+    local cardLayerWrites = 0
+    env.AZS_SetOnTopOfScreens = function() cardLayerWrites = cardLayerWrites + 1 end
+    context:Sample(15.5, "choosing", true, 30)
+    assert(env.runBar.value == 14 and context.captions[#context.captions].seconds == 15.5)
+    assert(cardLayerWrites == 0, "raid timer changed the normal card layering")
+    context:Sample(299.75, "playing", true, 300)
+    assert(env.runBar.value == 298 and context.appearance[#context.appearance] == false)
+    context:Sample(300, "playing", nil, 0.25)
+    assert(env.runBar.value == 300 and context.appearance[#context.appearance] == true)
+    assert(#context.markers == 1, "crossing the prelude rebuilt its fixed marker")
+    context:Sample(302.25, "playing", true, 2.25)
+    assert(env.runBar.value == 300)
+    local caption = context.captions[#context.captions]
+    assert(caption.seconds == 302.25 and caption.raid, "the ending effect changed raid clock captions")
+
+    env.render.retiredRaidZone = env.AZS_ZONE
+    context:Sample(302.25, "playing", true)
+    assert(context.released, "a retired world still owned the raid timer")
+end
+print("PASS Onyxia timer uses a received Lair and native clock through pause and choices")
 
 do
     local context, env = Clock()
